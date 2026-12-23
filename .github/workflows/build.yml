@@ -1,0 +1,81 @@
+name: Build SideStore MemoryFix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: Check out the reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Silverhza/SideStore
+          ref: 3bf63a04d57220482b2280d6cd539d6000b212b0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify revisions and run offline capability tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C Dependencies/SideSign rev-parse HEAD)" = 752d1ef602aa792a432ffa1e71646dc1ecf7363c
+          test "$(git -C Dependencies/minimuxer rev-parse HEAD)" = 12be70dc2627307a16bfd2dc7a009080d5bec909
+          xcodebuild -version
+          xcrun swiftc -swift-version 6 SideStore/Core/Auth/IncreasedMemoryLimitCapability.swift \
+            scripts/tests/IncreasedMemoryLimitCapabilityTests.swift -o "$RUNNER_TEMP/memory-tests"
+          "$RUNNER_TEMP/memory-tests"
+
+      - name: Build standalone iOS archive without Apple credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install ldid
+          xcodebuild archive -quiet -project AltStore.xcodeproj -scheme SideStore \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/SideStore.xcarchive" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -skipPackageUpdates -onlyUsePackageVersionsFromResolvedFile \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            DEVELOPMENT_TEAM=XYZ0123456 ORG_IDENTIFIER=com.SideStore MARKETING_VERSION=0.7.0-memoryfix
+
+      - name: Package and verify IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          make fakesign
+          make ipa
+          unzip -tq SideStore.ipa
+          python3 - <<'PY'
+          import plistlib, zipfile
+          with zipfile.ZipFile("SideStore.ipa") as ipa:
+              app = "Payload/SideStore.app/"
+              info = plistlib.loads(ipa.read(app + "Info.plist"))
+              assert info["CFBundleIdentifier"] == "com.SideStore.SideStore"
+              assert info["CFBundleShortVersionString"] == "0.7.0-memoryfix"
+              binary = ipa.read(app + "SideStore")
+              assert b"INCREASED_MEMORY_LIMIT" in binary
+              assert b"Signing would drop the requested entitlement" in binary
+              assert ipa.getinfo(app + "SideBackup.ipa").file_size > 0
+              assert ipa.getinfo(app + "PlugIns/AltWidgetExtension.appex/AltWidgetExtension").file_size > 0
+          PY
+          shasum -a 256 SideStore.ipa | tee SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: SideStore-MemoryFix
+          path: |
+            SideStore.ipa
+            SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
