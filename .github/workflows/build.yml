@@ -2,16 +2,21 @@ name: Build SideStore MemoryFix
 
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Use Intel Mac with Xcode 26.4.1 if the Xcode 27.2 queue stalls
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   standalone:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.intel && '26.4.1' || '27.2' }}.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
       - name: Check out the reviewed source
